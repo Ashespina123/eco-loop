@@ -15,6 +15,7 @@ require __DIR__ . '/../includes/header.php';
     <?php require __DIR__ . '/../includes/navigation.php'; ?>
     <main class="main-content">
         <div class="page-header"><div><span class="eyebrow">Rewards</span><h1>Redemption History</h1></div><a href="<?php echo e(APP_ROOT . '/user/rewards.php'); ?>" class="btn btn-primary">Browse Rewards</a></div>
+        <?php renderBackButton('user/rewards.php', 'Back'); ?>
         <div class="content-card">
             <?php if ($rows): ?><div class="table-wrap"><table class="data-table"><thead><tr><th>Redemption ID</th><th>Reward</th><th>Points deducted</th><th>Date</th><th>Status</th><th>Notes</th></tr></thead><tbody>
                 <?php foreach ($rows as $row): ?><tr><td>#<?php echo e($row['id']); ?></td><td><?php echo e($row['reward_name']); ?><?php echo (int) $row['quantity'] > 1 ? ' × ' . e($row['quantity']) : ''; ?></td><td><?php echo e($row['points_used']); ?></td><td><?php echo e(date('M j, Y g:i A', strtotime($row['created_at']))); ?></td><td><span class="status-pill status-<?php echo e(strtolower(str_replace(' ', '-', $row['status']))); ?>"><?php echo e($row['status']); ?></span></td><td><?php echo e($row['notes'] ?: '—'); ?></td></tr><?php endforeach; ?>

@@ -52,6 +52,7 @@ require __DIR__ . '/../includes/header.php';
 <div class="dashboard-shell">
     <?php require __DIR__ . '/../includes/navigation.php'; ?>
     <main class="main-content">
+        <?php renderBackButton('user/dashboard.php', 'Back'); ?>
         <div class="page-header">
             <div><span class="eyebrow">Pickup history</span><h1>My Pickups</h1></div>
             <a href="<?php echo e(APP_ROOT . '/user/dashboard.php?openPickup=1'); ?>" class="btn btn-primary">Request Pickup</a>

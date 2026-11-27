@@ -62,6 +62,7 @@ require __DIR__ . '/../includes/header.php';
 <div class="dashboard-shell">
     <?php require __DIR__ . '/../includes/navigation.php'; ?>
     <main class="main-content">
+        <?php renderBackButton('user/my-pickups.php', 'Back'); ?>
         <div class="page-header">
             <div>
                 <span class="eyebrow">Pickup details</span>

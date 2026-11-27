@@ -97,21 +97,31 @@ document.addEventListener('DOMContentLoaded', function () {
     const distanceFeeLabel = document.getElementById('pickup-distance-fee');
     const pickupLatitude = document.getElementById('latitude');
     const pickupLongitude = document.getElementById('longitude');
-    const estimateDistance = function (lat1, lng1, lat2, lng2) {
+    const estimateDistance = function (lat1, lng1) {
+        const hubLat = 10.305704126946;
+        const hubLng = 124.00883182883;
         const rad = function (value) { return value * Math.PI / 180; };
-        const a = Math.sin(rad(lat2 - lat1) / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lng2 - lng1) / 2) ** 2;
-        return 6371.0088 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+        const latDelta = rad(hubLat - lat1);
+        const lngDelta = rad(hubLng - lng1);
+        const a = Math.sin(latDelta / 2) ** 2
+            + Math.cos(rad(lat1)) * Math.cos(rad(hubLat)) * Math.sin(lngDelta / 2) ** 2;
+        const boundedA = Math.max(0, Math.min(1, a));
+        const rawDistance = 6371 * 2 * Math.atan2(Math.sqrt(boundedA), Math.sqrt(1 - boundedA));
+        return Math.ceil(rawDistance);
     };
     const updateService = function () {
         if (!serviceSelect) return;
         const priority = serviceSelect.value === 'priority';
-        const base = Number(priority ? serviceSelect.dataset.priorityFee : serviceSelect.dataset.saverFee);
-        const middleRate = Number(priority ? serviceSelect.dataset.priorityMiddleRate : serviceSelect.dataset.saverMiddleRate);
-        const outerRate = Number(priority ? serviceSelect.dataset.priorityOuterRate : serviceSelect.dataset.saverOuterRate);
+        const base = priority ? 90 : 40;
+        const middleRate = priority ? 25 : 12;
+        const outerRate = priority ? 40 : 20;
         let distance = null;
-        const destination = destinationSelect?.selectedOptions[0];
-        if (destination?.value && pickupLatitude?.value && pickupLongitude?.value) {
-            distance = estimateDistance(Number(pickupLatitude.value), Number(pickupLongitude.value), Number(destination.dataset.lat), Number(destination.dataset.lng));
+        if (pickupLatitude?.value && pickupLongitude?.value) {
+            const lat = Number(pickupLatitude.value);
+            const lng = Number(pickupLongitude.value);
+            if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                distance = estimateDistance(lat, lng);
+            }
         }
         const middleKm = distance === null ? 0 : Math.max(0, Math.min(distance, 8) - 3);
         const outerKm = distance === null ? 0 : Math.max(0, distance - 8);
@@ -119,9 +129,16 @@ document.addEventListener('DOMContentLoaded', function () {
         const fee = base + distanceFee;
         if (baseFeeLabel) baseFeeLabel.textContent = '\u20b1' + base.toFixed(2);
         if (distanceFeeLabel) distanceFeeLabel.textContent = '\u20b1' + distanceFee.toFixed(2);
-        if (pickupDistanceLabel) pickupDistanceLabel.textContent = distance === null ? (destination?.value ? 'Confirm your pickup pin to calculate' : 'No verified destination — base fee only') : distance.toFixed(2) + ' km straight-line estimate';
+        if (pickupDistanceLabel) pickupDistanceLabel.textContent = distance === null ? 'Confirm your pickup pin to calculate' : distance + ' km';
+        const serviceLabel = document.getElementById('pickup-service-label');
+        if (serviceLabel) serviceLabel.textContent = priority ? 'Priority' : 'Saver';
         if (feeLabel) feeLabel.textContent = '\u20b1' + fee.toFixed(2);
-        if (feeLabel) { feeLabel.dataset.total = fee.toFixed(2); feeLabel.dataset.base = base.toFixed(2); feeLabel.dataset.distance = distance === null ? '' : distance.toFixed(2); feeLabel.dataset.surcharge = distanceFee.toFixed(2); }
+        if (feeLabel) {
+            feeLabel.dataset.total = fee.toFixed(2);
+            feeLabel.dataset.base = base.toFixed(2);
+            feeLabel.dataset.distance = distance === null ? '' : String(distance);
+            feeLabel.dataset.surcharge = distanceFee.toFixed(2);
+        }
         if (dateInput) dateInput.required = !priority;
         if (serviceDescription) serviceDescription.textContent = priority
             ? 'Urgent collection requested as soon as possible, subject to collector availability and location.'
@@ -144,7 +161,8 @@ document.addEventListener('DOMContentLoaded', function () {
             pickupItemRows?.querySelectorAll('.pickup-item-row').forEach(function (row) {
                 const category = row.querySelector('select[name="item_category[]"]')?.value || '';
                 const quantity = row.querySelector('input[name="quantity[]"]')?.value || '';
-                [['item_categories[]', category], ['quantities[]', quantity]].forEach(function (pair) {
+                const description = category === 'Other' ? (row.querySelector('input[name="other_description[]"]')?.value || '') : '';
+                [['item_categories[]', category], ['quantities[]', quantity], ['other_descriptions[]', description]].forEach(function (pair) {
                     const input = document.createElement('input');
                     input.type = 'hidden';
                     input.name = pair[0];
@@ -163,6 +181,8 @@ document.addEventListener('DOMContentLoaded', function () {
     const coordinateLabel = document.getElementById('coord-value');
     const resetLocationConfirmation = function (message) {
         pinConfirmed = false;
+        const dataErasure = document.getElementById('data-erasure-confirmed');
+        if (dataErasure) dataErasure.checked = false;
         if (finalConfirmation) finalConfirmation.hidden = true;
         if (submitPickupButton) submitPickupButton.hidden = true;
         if (confirmLocationButton) confirmLocationButton.hidden = false;
@@ -214,6 +234,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (label) label.htmlFor = field.id;
         });
         row.querySelector('[data-remove-pickup-item]')?.removeAttribute('hidden');
+        syncPickupOtherDescription(row);
         pickupItemRows.appendChild(row);
         updatePickupItemChoices();
         row.querySelector('select')?.focus();
@@ -251,18 +272,20 @@ document.addEventListener('DOMContentLoaded', function () {
         };
         updateService();
         const serviceFee = feeLabel?.textContent || '';
-        const serviceName = names.service === 'priority' ? 'Priority Collection' : 'Convenience (Saver)';
+        const serviceName = names.service === 'priority' ? 'Priority' : 'Saver';
         document.getElementById('confirm-pickup-name').textContent = names.name;
         document.getElementById('confirm-pickup-phone').textContent = names.phone;
         document.getElementById('confirm-pickup-address').textContent = names.address;
         const chosenItems = Array.from(pickupItemRows?.querySelectorAll('.pickup-item-row') || []).map(function (row) {
-            return row.querySelector('select')?.value + ' × ' + row.querySelector('input[type="number"]')?.value;
+            const category = row.querySelector('select')?.value || '';
+            const quantity = row.querySelector('input[type="number"]')?.value || '';
+            const description = category === 'Other' ? (row.querySelector('input[name="other_description[]"]')?.value || '') : '';
+            return category + ' × ' + quantity + (description ? ' (' + description + ')' : '');
         });
         document.getElementById('confirm-pickup-items').textContent = chosenItems.join(', ');
         document.getElementById('confirm-pickup-service').textContent = serviceName + ' - ' + serviceFee;
-        const chosenDestination = destinationSelect?.selectedOptions[0];
         const distanceText = pickupDistanceLabel?.textContent || 'No distance available';
-        document.getElementById('confirm-pickup-distance').textContent = distanceText + (chosenDestination?.value ? ' to ' + chosenDestination.textContent.trim() : ' (base fee only)');
+        document.getElementById('confirm-pickup-distance').textContent = distanceText + ' from EcoLoop hub';
         document.getElementById('confirm-pickup-charges').textContent = '\u20b1' + (feeLabel?.dataset.base || '0.00') + ' base + \u20b1' + (feeLabel?.dataset.surcharge || '0.00') + ' distance = ' + serviceFee;
         document.getElementById('confirm-pickup-coordinates').textContent = lat.toFixed(6) + ', ' + lng.toFixed(6);
         if (finalConfirmation) finalConfirmation.hidden = false;
@@ -276,6 +299,12 @@ document.addEventListener('DOMContentLoaded', function () {
         const message = document.getElementById('pickup-form-message');
         if (!pinConfirmed || !coordinatesInput?.value || !longitudeInput?.value) {
             if (locationMessage) locationMessage.textContent = 'Confirm a map pin before submitting your pickup request.';
+            return;
+        }
+        const dataErasure = document.getElementById('data-erasure-confirmed');
+        if (!dataErasure?.checked) {
+            if (message) { message.className = 'alert alert-error'; message.textContent = 'Please confirm that you have backed up and erased your personal data before submitting your pickup request.'; message.hidden = false; }
+            dataErasure?.focus();
             return;
         }
         if (pickupSubmitting) return;
@@ -353,4 +382,38 @@ document.addEventListener('DOMContentLoaded', function () {
             setTimeout(() => flash.remove(), 350);
         }, 4000);
     }
+
+    const dataErasureConfirmation = document.getElementById('data-erasure-confirmed');
+    if (dataErasureConfirmation) {
+        const updateDataErasureConfirmation = function () {
+            const checked = dataErasureConfirmation.checked;
+            const message = document.getElementById('data-erasure-message');
+            if (message) message.hidden = checked;
+            const submit = document.getElementById('submit-pickup-request');
+            if (submit) submit.disabled = !checked;
+        };
+        dataErasureConfirmation.addEventListener('change', updateDataErasureConfirmation);
+        updateDataErasureConfirmation();
+    }
+
+    const syncPickupOtherDescription = function (row) {
+        const select = row.querySelector('select[name="item_category[]"]');
+        const field = row.querySelector('.pickup-other-description');
+        const input = row.querySelector('input[name="other_description[]"]');
+        if (!select || !field || !input) return;
+        const isOther = select.value === 'Other';
+        field.hidden = !isOther;
+        input.required = isOther;
+        if (!isOther) input.value = '';
+    };
+
+    if (pickupItemRows) pickupItemRows.addEventListener('change', function (event) {
+        if (event.target.matches('select[name="item_category[]"]')) {
+            syncPickupOtherDescription(event.target.closest('.pickup-item-row'));
+            updatePickupItemChoices();
+        }
+    });
+    pickupItemRows.querySelectorAll('.pickup-item-row').forEach(function (row) {
+        syncPickupOtherDescription(row);
+    });
 });

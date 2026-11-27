@@ -47,6 +47,7 @@ require __DIR__ . '/../includes/header.php';
 <div class="dashboard-shell">
     <?php require __DIR__ . '/../includes/navigation.php'; ?>
     <main class="main-content">
+        <?php renderBackButton('user/dashboard.php', 'Back'); ?>
         <div class="page-header">
             <div>
                 <span class="eyebrow">Map</span>

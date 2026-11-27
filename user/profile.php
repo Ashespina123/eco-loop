@@ -63,6 +63,7 @@ require __DIR__ . '/../includes/header.php';
 <div class="dashboard-shell">
     <?php require __DIR__ . '/../includes/navigation.php'; ?>
     <main class="main-content">
+        <?php renderBackButton('user/dashboard.php', 'Back'); ?>
         <div class="page-header"><div><span class="eyebrow">Account</span><h1>Profile and Pickup Location</h1></div></div>
         <form method="post" class="content-card request-form">
             <?php echo csrf_field(); ?>

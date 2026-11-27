@@ -28,8 +28,10 @@ $contactNumber = trim((string) ($_POST['contact_number'] ?? ''));
 $service = strtolower(trim((string) ($_POST['service_type'] ?? '')));
 $categoriesRaw = $_POST['item_categories'] ?? $_POST['item_category'] ?? [];
 $quantitiesRaw = $_POST['quantities'] ?? $_POST['quantity'] ?? [];
+$otherDescriptionsRaw = $_POST['other_descriptions'] ?? $_POST['other_description'] ?? [];
 if (!is_array($categoriesRaw)) $categoriesRaw = [$categoriesRaw];
 if (!is_array($quantitiesRaw)) $quantitiesRaw = [$quantitiesRaw];
+if (!is_array($otherDescriptionsRaw)) $otherDescriptionsRaw = [$otherDescriptionsRaw];
 $address = trim((string) ($_POST['pickup_address'] ?? ''));
 $date = trim((string) ($_POST['preferred_date'] ?? ''));
 $time = trim((string) ($_POST['preferred_time'] ?? ''));
@@ -38,8 +40,9 @@ $latitude = trim((string) ($_POST['latitude'] ?? ''));
 $longitude = trim((string) ($_POST['longitude'] ?? ''));
 $collectionPointRaw = trim((string) ($_POST['collection_point_id'] ?? ''));
 $token = strtolower(trim((string) ($_POST['request_token'] ?? '')));
+$dataConfirmed = (($_POST['data_erasure_confirmed'] ?? '') === '1');
 
-$categories = ['Mobile phones', 'Computers and laptops', 'Batteries', 'Chargers and cables', 'Small electronic appliances', 'Other'];
+$categories = ['Phone', 'Keyboard', 'Mouse', 'Charger', 'Battery', 'Motherboard', 'Earphones', 'Other'];
 $errors = [];
 if ($fullName === '' || mb_strlen($fullName) > 150) $errors[] = 'Enter your name (up to 150 characters).';
 if ($contactNumber === '' || mb_strlen($contactNumber) > 20 || !preg_match('/^\+?[0-9][0-9 .()\-]{6,19}$/', $contactNumber)) $errors[] = 'Enter a valid contact number.';
@@ -53,6 +56,7 @@ if (count($categoriesRaw) !== count($quantitiesRaw) || count($categoriesRaw) < 1
     foreach ($categoriesRaw as $index => $categoryRaw) {
         $category = trim((string) $categoryRaw);
         $quantityRaw = trim((string) ($quantitiesRaw[$index] ?? ''));
+        $otherDescriptionRaw = trim((string) ($otherDescriptionsRaw[$index] ?? ''));
         if (!in_array($category, $categories, true)) {
             $errors[] = 'Choose a valid e-waste category for every item.';
             continue;
@@ -65,6 +69,10 @@ if (count($categoriesRaw) !== count($quantitiesRaw) || count($categoriesRaw) < 1
             $errors[] = 'Enter a quantity between 1 and 10,000 for each category.';
             continue;
         }
+        if ($category === 'Other' && ($otherDescriptionRaw === '' || mb_strlen($otherDescriptionRaw) > 500)) {
+            $errors[] = 'Describe the custom Other e-waste item (1–500 characters).';
+            continue;
+        }
         $quantity = (int) $quantityRaw;
         $totalQuantity += $quantity;
         if ($totalQuantity > 10000) {
@@ -72,7 +80,7 @@ if (count($categoriesRaw) !== count($quantitiesRaw) || count($categoriesRaw) < 1
             break;
         }
         $selectedCategories[$category] = true;
-        $items[] = ['category' => $category, 'quantity' => $quantity];
+        $items[] = ['category' => $category, 'quantity' => $quantity, 'description' => $otherDescriptionRaw];
     }
 }
 if ($address === '' || mb_strlen($address) > 2000) $errors[] = 'Enter a pickup address (up to 2,000 characters).';
@@ -91,8 +99,8 @@ if ($latitude === '' && $longitude === '') {
 }
 if ($notes !== '' && mb_strlen($notes) > 5000) $errors[] = 'Notes must be 5,000 characters or fewer.';
 if ($collectionPointRaw !== '' && (!ctype_digit($collectionPointRaw) || (int) $collectionPointRaw < 1)) $errors[] = 'Choose a valid verified collection point.';
-if ($collectionPointRaw === '' && (int) db()->query('SELECT COUNT(*) AS total FROM collection_points WHERE is_active = 1')->fetch_assoc()['total'] > 0) $errors[] = 'Select a verified collection point so we can calculate the distance-based fee.';
 if (!preg_match('/^[a-f0-9]{64}$/', $token)) $errors[] = 'Reload the page and try submitting again.';
+if (!$dataConfirmed) $errors[] = 'Please confirm that you have backed up and erased your personal data before submitting your pickup request.';
 
 if ($errors) pickupJson(422, ['ok' => false, 'message' => implode(' ', $errors)]);
 
@@ -110,19 +118,16 @@ if ($existing) {
 try {
     $connection->begin_transaction();
     $collectionPointId = $collectionPointRaw === '' ? null : (int) $collectionPointRaw;
-    $distanceKm = null;
     if ($collectionPointId !== null) {
-        $pointStmt = $connection->prepare('SELECT id, latitude, longitude FROM collection_points WHERE id = ? AND is_active = 1 LIMIT 1 FOR UPDATE');
+        $pointStmt = $connection->prepare('SELECT id FROM collection_points WHERE id = ? AND is_active = 1 LIMIT 1 FOR UPDATE');
         $pointStmt->bind_param('i', $collectionPointId);
         $pointStmt->execute();
         $point = $pointStmt->get_result()->fetch_assoc();
         $pointStmt->close();
         if (!$point) throw new RuntimeException('That collection point is no longer available. Choose another destination.');
-        $latDelta = deg2rad((float) $point['latitude'] - (float) $latitude);
-        $lngDelta = deg2rad((float) $point['longitude'] - (float) $longitude);
-        $a = sin($latDelta / 2) ** 2 + cos(deg2rad((float) $latitude)) * cos(deg2rad((float) $point['latitude'])) * sin($lngDelta / 2) ** 2;
-        $distanceKm = 6371.0088 * 2 * atan2(sqrt($a), sqrt(max(0, 1 - $a)));
     }
+
+    $distanceKm = ecoLoopPickupDistanceKm((float) $latitude, (float) $longitude);
     $pricing = pickupPriceBreakdown($service, $distanceKm);
     $fee = (float) $pricing['total_fee'];
     $baseFee = (float) $pricing['base_fee'];
@@ -133,11 +138,11 @@ try {
     $estimatedQuantity = $totalQuantity . ($totalQuantity === 1 ? ' item' : ' items');
     $reference = generatePickupReference();
     $description = $notes === '' ? null : $notes;
-    $latValue = $latitude === '' ? null : (float) $latitude;
-    $lngValue = $longitude === '' ? null : (float) $longitude;
+    $latValue = (float) $latitude;
+    $lngValue = (float) $longitude;
     $dateValue = $date === '' ? null : $date;
     $timeValue = $time === '' ? null : $time . ':00';
-    $hazardous = isset($selectedCategories['Batteries']) ? 1 : 0;
+    $hazardous = isset($selectedCategories['Battery']) ? 1 : 0;
 
     $stmt = $connection->prepare('INSERT INTO pickup_requests (user_id, customer_name, contact_number, request_token, reference_number, service_type, service_fee, base_fee, distance_charge, distance_km, distance_method, status, estimated_quantity, description, pickup_address, latitude, longitude, collection_point_id, preferred_date, preferred_time, hazardous) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     $stmt->bind_param('isssssddddsssssddissi', $userId, $fullName, $contactNumber, $token, $reference, $service, $fee, $baseFee, $distanceCharge, $distanceKmValue, $distanceMethod, $status, $estimatedQuantity, $description, $address, $latValue, $lngValue, $collectionPointId, $dateValue, $timeValue, $hazardous);
@@ -149,16 +154,17 @@ try {
     foreach ($items as $item) {
         $category = $item['category'];
         $quantity = $item['quantity'];
-        $itemStmt->bind_param('isis', $pickupId, $category, $quantity, $description);
+        $itemNote = $category === 'Other' ? 'Other: ' . $item['description'] : $description;
+        $itemStmt->bind_param('isis', $pickupId, $category, $quantity, $itemNote);
         $itemStmt->execute();
     }
     $itemStmt->close();
 
     createPickupStatusEntry($pickupId, 'New', $status, $userId, 'Pickup request submitted by the customer.');
-    createNotification($userId, 'Pickup request submitted', 'Your pickup request ' . $reference . ' is Pending.', 'info', $pickupId);
+    createNotification($userId, 'Pickup request submitted', 'Your pickup request ' . $reference . ' has been saved as ' . $status . '.', 'info', $pickupId);
     $connection->commit();
 
-    setFlash('success', 'Pickup request ' . $reference . ' has been saved as Pending.');
+    setFlash('success', 'Pickup request ' . $reference . ' has been saved as ' . $status . '.');
     pickupJson(201, ['ok' => true, 'id' => $pickupId, 'reference' => $reference, 'status' => $status]);
 } catch (RuntimeException $exception) {
     $connection->rollback();

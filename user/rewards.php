@@ -12,7 +12,7 @@ $historyStmt->bind_param('i', $userId);
 $historyStmt->execute();
 $redemptions = $historyStmt->get_result()->fetch_all(MYSQLI_ASSOC);
 $historyStmt->close();
-$earnedStmt = db()->prepare('SELECT v.id, v.total_points, v.phone_value_total, v.created_at, p.reference_number, (SELECT GROUP_CONCAT(CONCAT(i.item_category, " × ", i.quantity, " · ", i.subtotal_points, " pts") ORDER BY i.id SEPARATOR "; ") FROM pickup_verified_items i WHERE i.verification_id = v.id) AS items FROM pickup_verifications v JOIN pickup_requests p ON p.id = v.pickup_request_id WHERE p.user_id = ? ORDER BY v.created_at DESC, v.id DESC LIMIT 30');
+$earnedStmt = db()->prepare('SELECT v.id, v.total_points, v.phone_value_total, v.created_at, p.reference_number, (SELECT GROUP_CONCAT(CONCAT(i.item_category, " × ", i.quantity, " · ", i.subtotal_points, " pts") ORDER BY i.id SEPARATOR "; ") FROM pickup_verified_items i WHERE i.verification_id = v.id) AS items FROM pickup_verifications v JOIN pickup_requests p ON p.id = v.pickup_request_id WHERE p.user_id = ? AND p.status = "Completed" ORDER BY v.created_at DESC, v.id DESC LIMIT 30');
 $earnedStmt->bind_param('i', $userId);
 $earnedStmt->execute();
 $verifiedEwaste = $earnedStmt->get_result()->fetch_all(MYSQLI_ASSOC);
@@ -22,6 +22,7 @@ require __DIR__ . '/../includes/header.php';
 <div class="dashboard-shell">
     <?php require __DIR__ . '/../includes/navigation.php'; ?>
     <main class="main-content">
+        <?php renderBackButton('user/dashboard.php', 'Back'); ?>
         <div class="page-header">
             <div><span class="eyebrow">Rewards</span><h1>Rewards Catalog</h1></div>
             <div class="stat-card"><span>Available points</span><strong><?php echo e($balance); ?></strong></div>
@@ -45,6 +46,21 @@ require __DIR__ . '/../includes/header.php';
             <?php else: ?>
                 <div class="empty-state"><h3>No rewards configured</h3><p>Available rewards will appear here after an administrator adds them.</p></div>
             <?php endif; ?>
+        </section>
+
+        <section class="content-card reward-guide">
+            <div class="section-heading"><div><span class="eyebrow">EcoPoints</span><h2>REWARD POINTS GUIDE</h2></div></div>
+            <p>Earn EcoPoints by recycling eligible electronic waste. Check the points guide below to see how many points each item can earn.</p>
+            <div class="reward-guide-grid" role="table" aria-label="Reward points guide">
+                <div class="reward-guide-heading" role="row"><strong role="columnheader">Item</strong><strong role="columnheader">Reward</strong></div>
+                <div class="reward-guide-item" role="row"><strong role="cell">Phones</strong><span class="reward-guide-points" role="cell">50 points</span></div>
+                <div class="reward-guide-item" role="row"><strong role="cell">Keyboard</strong><span class="reward-guide-points" role="cell">25 points</span></div>
+                <div class="reward-guide-item" role="row"><strong role="cell">Mouse</strong><span class="reward-guide-points" role="cell">20 points</span></div>
+                <div class="reward-guide-item" role="row"><strong role="cell">Charger</strong><span class="reward-guide-points" role="cell">15 points</span></div>
+                <div class="reward-guide-item" role="row"><strong role="cell">Battery</strong><span class="reward-guide-points" role="cell">10 points</span></div>
+                <div class="reward-guide-item" role="row"><strong role="cell">Motherboard</strong><span class="reward-guide-points" role="cell">20 points</span></div>
+                <div class="reward-guide-item" role="row"><strong role="cell">Earphones</strong><span class="reward-guide-points" role="cell">15 points</span></div>
+            </div>
         </section>
 
         <section class="content-card" style="margin-top:20px"><div class="section-heading"><div><span class="eyebrow">Verified e-waste</span><h2>Points earned from collected items</h2></div></div>

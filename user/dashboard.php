@@ -194,14 +194,22 @@ require __DIR__ . '/../includes/header.php';
                 <option value="priority">Priority Collection - &#8369;<?php echo e(number_format($priorityFee, 2)); ?></option>
             </select>
             <p id="service-description" class="muted-text">Regular collection between 8:00 AM and 5:00 PM. Requests follow the regular schedule and may not be immediate.</p>
-            <div class="field-group full-span"><label for="pickup-destination">Destination collection point (used for distance estimate)</label><select id="pickup-destination" name="collection_point_id" <?php echo $collectionPoints ? 'required' : ''; ?>><option value=""><?php echo $collectionPoints ? 'Choose a verified center for distance pricing' : 'No verified center available — base fee only'; ?></option><?php foreach ($collectionPoints as $point): ?><option value="<?php echo (int) $point['id']; ?>" data-lat="<?php echo e($point['latitude']); ?>" data-lng="<?php echo e($point['longitude']); ?>"><?php echo e($point['name']); ?> — <?php echo e($point['address']); ?></option><?php endforeach; ?></select></div>
-            <div id="pickup-price-breakdown" class="content-card"><p><strong>Distance:</strong> <span id="pickup-distance">Choose a verified collection point</span></p><p><strong>Base fee:</strong> <span id="pickup-base-fee">&#8369;<?php echo e(number_format($saverFee, 2)); ?></span></p><p><strong>Distance charges:</strong> <span id="pickup-distance-fee">&#8369;0.00</span></p><div class="summary-row"><span>Estimated total</span><strong id="pickup-fee">&#8369;<?php echo e(number_format($saverFee, 2)); ?></strong></div><small>Distance pricing uses a straight-line estimate to the selected verified center, not road distance. Road routing is not configured. Final fee is recalculated by the server.</small></div>
+            <div class="field-group full-span"><label for="pickup-destination">Reference collection point (optional)</label><select id="pickup-destination" name="collection_point_id"><option value="">No reference point selected</option><?php foreach ($collectionPoints as $point): ?><option value="<?php echo (int) $point['id']; ?>" data-lat="<?php echo e($point['latitude']); ?>" data-lng="<?php echo e($point['longitude']); ?>"><?php echo e($point['name']); ?> — <?php echo e($point['address']); ?></option><?php endforeach; ?></select></div>
+            <div id="pickup-price-breakdown" class="content-card">
+                <p><strong>PICKUP DISTANCE:</strong> <span id="pickup-distance">Confirm your pickup pin to calculate</span></p>
+                <p><strong>SERVICE:</strong> <span id="pickup-service-label">Saver</span></p>
+                <p><strong>Base Fee:</strong> <span id="pickup-base-fee">&#8369;<?php echo e(number_format($saverFee, 2)); ?></span></p>
+                <p><strong>Distance Charge:</strong> <span id="pickup-distance-fee">&#8369;0.00</span></p>
+                <div class="summary-row"><span>TOTAL PICKUP FEE</span><strong id="pickup-fee">&#8369;<?php echo e(number_format($saverFee, 2)); ?></strong></div>
+                <small>Distance is measured in whole kilometers from the fixed EcoLoop hub at 10.305704126946, 124.00883182883. The final fee is recalculated by the server.</small>
+            </div>
         </div>
         <div class="modal-fields">
             <div id="pickup-item-rows" class="pickup-item-rows">
                 <div class="request-grid pickup-item-row">
-                    <div class="field-group"><label for="pickup-category-0">E-waste category</label><select id="pickup-category-0" name="item_category[]" required><option value="">Choose a category</option><?php foreach (['Mobile phones', 'Computers and laptops', 'Batteries', 'Chargers and cables', 'Small electronic appliances', 'Other'] as $category): ?><option value="<?php echo e($category); ?>"><?php echo e($category); ?></option><?php endforeach; ?></select></div>
+                    <div class="field-group"><label for="pickup-category-0">E-waste category</label><select id="pickup-category-0" name="item_category[]" required><option value="">Choose a category</option><?php foreach (['Phone', 'Keyboard', 'Mouse', 'Charger', 'Battery', 'Motherboard', 'Earphones', 'Other'] as $category): ?><option value="<?php echo e($category); ?>"><?php echo e($category); ?></option><?php endforeach; ?></select></div>
                     <div class="field-group"><label for="pickup-quantity-0">Quantity (items)</label><input type="number" id="pickup-quantity-0" name="quantity[]" min="1" max="10000" step="1" value="1" required></div>
+                    <div class="field-group full-span pickup-other-description" hidden><label for="pickup-other-description-0">Describe the Other e-waste item</label><input type="text" id="pickup-other-description-0" name="other_description[]" maxlength="500" placeholder="Example: printer, tablet, router"></div>
                     <div class="field-group full-span pickup-item-actions"><button type="button" class="btn btn-outline" data-remove-pickup-item hidden>Remove category</button></div>
                 </div>
             </div>
@@ -212,7 +220,7 @@ require __DIR__ . '/../includes/header.php';
             <div class="field-group"><label for="preferred_time">Preferred time (8:00 AM-5:00 PM)</label><input type="time" id="preferred_time" name="preferred_time" min="08:00" max="17:00"></div>
             <div class="field-group full-span"><label for="pickup_notes">Additional notes</label><textarea id="pickup_notes" name="notes" rows="2" maxlength="5000" placeholder="Item details or pickup instructions (optional)"></textarea></div>
         </div>
-        <div class="modal-actions"><button type="button" class="btn btn-outline" data-cancel-pickup>Cancel</button><button type="submit" class="btn btn-primary">Next: Choose location</button></div>
+        <div class="modal-actions"><button type="button" class="btn btn-outline" data-cancel-pickup><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back</button><button type="submit" class="btn btn-primary">Next: Choose location</button></div>
     </form>
 </dialog>
 <dialog id="pickup-map-modal" class="workflow-modal pickup-map-dialog" aria-labelledby="pickup-map-title">
@@ -235,6 +243,10 @@ require __DIR__ . '/../includes/header.php';
         <section id="pickup-final-confirmation" class="pickup-confirmation" hidden>
             <h3>Confirm pickup details</h3>
             <dl class="pickup-confirmation-list"><div><dt>Full name</dt><dd id="confirm-pickup-name"></dd></div><div><dt>Contact number</dt><dd id="confirm-pickup-phone"></dd></div><div><dt>Pickup address</dt><dd id="confirm-pickup-address"></dd></div><div><dt>E-waste categories and quantities</dt><dd id="confirm-pickup-items"></dd></div><div><dt>Collection service</dt><dd id="confirm-pickup-service"></dd></div><div><dt>Distance and method</dt><dd id="confirm-pickup-distance"></dd></div><div><dt>Base / distance charges</dt><dd id="confirm-pickup-charges"></dd></div><div><dt>Map coordinates</dt><dd id="confirm-pickup-coordinates"></dd></div></dl>
+            <div class="field-group pickup-data-confirmation">
+                <label><input type="checkbox" name="data_erasure_confirmed" id="data-erasure-confirmed" value="1"> <span>I have backed up and erased my personal data from the devices I'm handing over.</span></label>
+                <p class="muted-text">By submitting, you agree to our <strong>Privacy Notice</strong> and <strong>Cancellation Policy</strong>.</p>
+            </div>
         </section>
         <div class="modal-actions pickup-map-actions"><button type="button" class="btn btn-outline" id="pickup-map-back">Back</button><button type="button" class="btn btn-secondary" id="confirm-pickup-location">Confirm Location</button><button type="button" class="btn btn-outline" data-cancel-pickup>Cancel</button><button type="submit" class="btn btn-primary" id="submit-pickup-request" hidden>Submit Pickup Request</button></div>
     </form>

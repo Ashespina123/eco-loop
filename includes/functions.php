@@ -143,26 +143,48 @@ function nearestCollectionPoint(float $latitude, float $longitude): ?array
     return $nearest;
 }
 
-/** Pricing is an explicitly disclosed straight-line estimate until routing is configured. */
+function ecoLoopHubCoordinates(): array
+{
+    return ['latitude' => 10.305704126946, 'longitude' => 124.00883182883];
+}
+
+/** Calculates the straight-line distance from the fixed EcoLoop hub and rounds up to a whole kilometer. */
+function ecoLoopPickupDistanceKm(float $latitude, float $longitude): float
+{
+    $hub = ecoLoopHubCoordinates();
+    $lat1 = deg2rad($latitude);
+    $lat2 = deg2rad($hub['latitude']);
+    $latDelta = $lat2 - $lat1;
+    $lngDelta = deg2rad($hub['longitude'] - $longitude);
+    $a = sin($latDelta / 2) ** 2
+        + cos($lat1) * cos($lat2) * sin($lngDelta / 2) ** 2;
+    $a = max(0, min(1, $a));
+    $distance = 6371 * 2 * atan2(sqrt($a), sqrt(1 - $a));
+    return (float) ceil($distance);
+}
+
+/** Pricing is based on the fixed EcoLoop hub; supplied fees are not accepted from the browser. */
 function pickupPriceBreakdown(string $service, ?float $distanceKm): array
 {
     $priority = strtolower($service) === 'priority';
-    $base = pickupServiceFee($priority ? 'priority' : 'saver');
-    $rateMiddle = (float) getAppSetting($priority ? 'priority_rate_3_8' : 'saver_rate_3_8', $priority ? '25' : '12');
-    $rateOuter = (float) getAppSetting($priority ? 'priority_rate_over_8' : 'saver_rate_over_8', $priority ? '40' : '20');
+    $base = $priority ? 90.0 : 40.0;
+    $rateMiddle = $priority ? 25.0 : 12.0;
+    $rateOuter = $priority ? 40.0 : 20.0;
     return calculatePickupPrice($base, $distanceKm, $rateMiddle, $rateOuter);
 }
 
 function calculatePickupPrice(float $base, ?float $distanceKm, float $rateMiddle, float $rateOuter): array
 {
     if ($distanceKm === null || !is_finite($distanceKm) || $distanceKm < 0) {
-        return ['base_fee' => $base, 'distance_km' => null, 'middle_charge' => 0.0, 'outer_charge' => 0.0, 'distance_charge' => 0.0, 'total_fee' => $base, 'method' => 'No verified destination; base fee only'];
+        return ['base_fee' => $base, 'distance_km' => null, 'middle_charge' => 0.0, 'outer_charge' => 0.0, 'distance_charge' => 0.0, 'total_fee' => $base, 'method' => 'No verified pickup pin; base fee only'];
     }
+    $distanceKm = (float) ceil($distanceKm);
     $middleKm = max(0, min($distanceKm, 8) - 3);
     $outerKm = max(0, $distanceKm - 8);
     $middleCharge = round($middleKm * $rateMiddle, 2);
     $outerCharge = round($outerKm * $rateOuter, 2);
-    return ['base_fee' => $base, 'distance_km' => round($distanceKm, 2), 'middle_charge' => $middleCharge, 'outer_charge' => $outerCharge, 'distance_charge' => $middleCharge + $outerCharge, 'total_fee' => $base + $middleCharge + $outerCharge, 'method' => 'Straight-line estimate, not road distance'];
+    $distanceCharge = round($middleCharge + $outerCharge, 2);
+    return ['base_fee' => $base, 'distance_km' => $distanceKm, 'middle_charge' => $middleCharge, 'outer_charge' => $outerCharge, 'distance_charge' => $distanceCharge, 'total_fee' => round($base + $distanceCharge, 2), 'method' => 'Haversine straight-line estimate from EcoLoop hub'];
 }
 
 function getAppSetting(string $key, string $default = ''): string
@@ -315,4 +337,45 @@ function asset(string $path): string
 {
     $base = getBaseUrl();
     return $base . '/assets/' . ltrim($path, '/');
+}
+
+function renderBackButton(string $fallbackPath, string $label = 'Back'): void
+{
+    $fallback = APP_ROOT . '/' . ltrim($fallbackPath, '/');
+    $href = $fallback;
+
+    $referrer = trim((string) ($_SERVER['HTTP_REFERER'] ?? ''));
+    if ($referrer !== '') {
+        $parts = parse_url($referrer);
+        $serverHost = (string) ($_SERVER['HTTP_HOST'] ?? '');
+        $serverParts = parse_url('http://' . $serverHost);
+        $host = strtolower((string) ($serverParts['host'] ?? $serverHost));
+        $refHost = strtolower((string) ($parts['host'] ?? ''));
+        $sameHost = $host !== '' && $refHost === $host;
+        $refPort = isset($parts['port']) ? ':' . $parts['port'] : '';
+        $scheme = parse_url('http://' . $host, PHP_URL_SCHEME) ?: '';
+        $appRoot = rtrim(defined('APP_ROOT') ? APP_ROOT : '', '/');
+        $refPath = isset($parts['path']) ? $parts['path'] : '/';
+        $safePath = $appRoot === '' || $refPath === $appRoot || str_starts_with($refPath, $appRoot . '/');
+
+        if ($sameHost && $safePath && in_array($parts['scheme'] ?? '', ['http', 'https'], true)) {
+            $href = $referrer;
+        }
+    }
+
+    echo '<div class="back-navigation"><a class="btn btn-back" href="' . e($href) . '" aria-label="' . e($label) . '"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i><span>' . e($label) . '</span></a></div>';
+}
+
+function officialEcoPointRates(): array
+{
+    return [
+        'Earphones' => 15,
+        'Charger' => 15,
+        'Phone' => 50,
+        'Battery' => 10,
+        'Motherboard' => 20,
+        'Keyboard' => 25,
+        'Mouse' => 20,
+        'Other' => 0,
+    ];
 }

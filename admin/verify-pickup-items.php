@@ -5,17 +5,45 @@ requireRole('admin');
 $admin = currentUser();
 $pickupId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: (filter_input(INPUT_POST, 'pickup_id', FILTER_VALIDATE_INT) ?: 0);
 $connection = db();
-$pickupStmt = $connection->prepare('SELECT id, user_id, reference_number, status FROM pickup_requests WHERE id = ? LIMIT 1');
+$pickupStmt = $connection->prepare('SELECT p.id, p.user_id, p.reference_number, p.status, p.customer_name, p.contact_number, p.pickup_address, p.description, u.full_name, u.email, u.mobile_number FROM pickup_requests p JOIN users u ON u.id = p.user_id WHERE p.id = ? LIMIT 1');
 $pickupStmt->bind_param('i', $pickupId);
 $pickupStmt->execute();
 $pickup = $pickupStmt->get_result()->fetch_assoc();
 $pickupStmt->close();
 if (!$pickup) { setFlash('error', 'Pickup request not found.'); redirect('admin/pickups.php'); }
 
-$categories = ['Earphones' => 'earphones', 'Charger' => 'charger', 'Phone' => 'phone', 'Battery' => 'battery', 'Motherboard' => 'motherboard', 'Keyboard' => 'keyboard', 'Mouse' => 'mouse'];
-$defaultRates = ['earphones' => 5, 'charger' => 10, 'phone' => 0, 'battery' => 5, 'motherboard' => 15, 'keyboard' => 15, 'mouse' => 10];
-$rates = [];
-foreach ($categories as $label => $key) $rates[$label] = max(0, (int) getAppSetting('reward_' . $key, (string) $defaultRates[$key]));
+$officialRates = officialEcoPointRates();
+$rates = $officialRates;
+
+$normalizeCategory = static function (string $category): string {
+    $category = trim($category);
+    $aliases = [
+        'Mobile Phone' => 'Phone', 'Mobile Phones' => 'Phone', 'Mobile phones' => 'Phone',
+        'Charger' => 'Charger', 'Chargers' => 'Charger', 'Chargers and cables' => 'Charger',
+        'Battery' => 'Battery', 'Batteries' => 'Battery',
+        'Earphone' => 'Earphones', 'Earphones' => 'Earphones',
+        'Motherboard' => 'Motherboard', 'Keyboard' => 'Keyboard', 'Mouse' => 'Mouse',
+        'Phone' => 'Phone'
+    ];
+    return $aliases[$category] ?? $category;
+};
+
+$requestedStmt = $connection->prepare('SELECT item_category, quantity, notes FROM pickup_items WHERE pickup_request_id = ? ORDER BY id');
+$requestedStmt->bind_param('i', $pickupId);
+$requestedStmt->execute();
+$requestedRows = $requestedStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+$requestedStmt->close();
+$requestedItems = [];
+foreach ($requestedRows as $row) {
+    $category = $normalizeCategory((string) $row['item_category']);
+    if (!isset($rates[$category]) && $category !== 'Other') continue;
+    $quantity = max(0, (int) $row['quantity']);
+    if (!isset($requestedItems[$category])) $requestedItems[$category] = ['category' => $category, 'quantity' => 0, 'notes' => []];
+    $requestedItems[$category]['quantity'] += $quantity;
+    if (trim((string) $row['notes']) !== '') $requestedItems[$category]['notes'][] = trim((string) $row['notes']);
+}
+$requestedItems = array_values($requestedItems);
+
 $existingStmt = $connection->prepare('SELECT id, total_points, phone_value_total, created_at FROM pickup_verifications WHERE pickup_request_id = ? LIMIT 1');
 $existingStmt->bind_param('i', $pickupId);
 $existingStmt->execute();
@@ -28,38 +56,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         if ($pickup['status'] !== 'Collected') throw new RuntimeException('Only a collected pickup can have its received items verified.');
         if ($verification) throw new RuntimeException('Received items for this pickup have already been verified.');
+        if (!$requestedItems) throw new RuntimeException('This pickup has no declared items to verify.');
+
         $submittedCategories = $_POST['category'] ?? [];
         $submittedQuantities = $_POST['quantity'] ?? [];
-        $submittedValues = $_POST['phone_value'] ?? [];
         $submittedConditions = $_POST['condition_notes'] ?? [];
-        if (!is_array($submittedCategories) || !is_array($submittedQuantities) || count($submittedCategories) > 30) throw new RuntimeException('Submit between one and 30 item rows.');
+        if (!is_array($submittedCategories) || !is_array($submittedQuantities) || !is_array($submittedConditions)) throw new RuntimeException('The submitted verification form is invalid.');
+        if (count($submittedCategories) !== count($requestedItems)) throw new RuntimeException('The verified item list must match the customer-declared items.');
+
         $items = [];
         $totalPoints = 0;
-        $phoneValueTotal = 0.0;
-        foreach ($submittedCategories as $index => $category) {
-            $category = trim((string) $category);
-            if ($category === '') continue;
-            if (!array_key_exists($category, $categories)) throw new RuntimeException('Choose an eligible e-waste category.');
+        foreach ($requestedItems as $index => $requested) {
+            $category = trim((string) ($submittedCategories[$index] ?? ''));
+            if ($category !== $requested['category']) throw new RuntimeException('Only the customer-declared items may be verified.');
             $quantityRaw = trim((string) ($submittedQuantities[$index] ?? ''));
-            if (!ctype_digit($quantityRaw) || (int) $quantityRaw < 1 || (int) $quantityRaw > 10000) throw new RuntimeException('Each quantity must be from 1 to 10,000.');
+            if (!ctype_digit($quantityRaw) || (int) $quantityRaw < 0 || (int) $quantityRaw > 10000) throw new RuntimeException('Received quantities must be whole numbers from 0 to 10,000.');
             $quantity = (int) $quantityRaw;
-            $rate = $rates[$category];
-            if ($category === 'Motherboard' && ($rate < 15 || $rate > 20)) throw new RuntimeException('Configure the motherboard rate to 15–20 points in Rewards settings first.');
-            $phoneValue = 0.0;
-            if ($category === 'Phone') {
-                $valueRaw = trim((string) ($submittedValues[$index] ?? ''));
-                if (!is_numeric($valueRaw) || (float) $valueRaw < 100 || (float) $valueRaw > 300) throw new RuntimeException('Set each phone value between ₱100 and ₱300. This value is separate from reward points.');
-                $phoneValue = round((float) $valueRaw, 2);
-                $phoneValueTotal += $phoneValue * $quantity;
-            }
+            if ($quantity > (int) $requested['quantity']) throw new RuntimeException('Received quantity cannot exceed the requested quantity for ' . $category . '.');
+            $rate = (int) ($rates[$category] ?? 0);
             $subtotal = $quantity * $rate;
             if ($totalPoints > 2000000000 - $subtotal) throw new RuntimeException('The item total is too large to process.');
             $totalPoints += $subtotal;
             $condition = trim((string) ($submittedConditions[$index] ?? ''));
             if (mb_strlen($condition) > 1000) throw new RuntimeException('Item condition or notes must be 1,000 characters or fewer.');
-            $items[] = ['category' => $category, 'quantity' => $quantity, 'rate' => $rate, 'subtotal' => $subtotal, 'value' => $phoneValue, 'condition' => $condition === '' ? null : $condition];
+            $items[] = ['category' => $category, 'quantity' => $quantity, 'rate' => $rate, 'subtotal' => $subtotal, 'condition' => $condition === '' ? null : $condition];
         }
-        if (!$items) throw new RuntimeException('Add at least one received item.');
 
         $connection->begin_transaction();
         $transactionOpen = true;
@@ -67,23 +88,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $lock->bind_param('i', $pickupId); $lock->execute();
         $lockedPickup = $lock->get_result()->fetch_assoc(); $lock->close();
         if (!$lockedPickup || $lockedPickup['status'] !== 'Collected') throw new RuntimeException('Pickup status changed. Verify items only while status is Collected.');
-        $insertVerification = $connection->prepare('INSERT INTO pickup_verifications (pickup_request_id, verified_by, total_points, phone_value_total) VALUES (?, ?, ?, ?)');
+        $insertVerification = $connection->prepare('INSERT INTO pickup_verifications (pickup_request_id, verified_by, total_points, phone_value_total) VALUES (?, ?, ?, 0)');
         $adminId = (int) $admin['id'];
-        $insertVerification->bind_param('iiid', $pickupId, $adminId, $totalPoints, $phoneValueTotal);
+        $insertVerification->bind_param('iii', $pickupId, $adminId, $totalPoints);
         $insertVerification->execute();
         $verificationId = (int) $insertVerification->insert_id;
         $insertVerification->close();
-        $insertItem = $connection->prepare('INSERT INTO pickup_verified_items (verification_id, item_category, quantity, points_per_piece, subtotal_points, monetary_value_per_piece, condition_notes) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        $insertItem = $connection->prepare('INSERT INTO pickup_verified_items (verification_id, item_category, quantity, points_per_piece, subtotal_points, monetary_value_per_piece, condition_notes) VALUES (?, ?, ?, ?, ?, 0, ?)');
         foreach ($items as $item) {
-            $insertItem->bind_param('isiiids', $verificationId, $item['category'], $item['quantity'], $item['rate'], $item['subtotal'], $item['value'], $item['condition']);
+            $insertItem->bind_param('isiiis', $verificationId, $item['category'], $item['quantity'], $item['rate'], $item['subtotal'], $item['condition']);
             $insertItem->execute();
         }
         $insertItem->close();
-        logAdminAction((int) $admin['id'], 'Collected e-waste verified', 'Pickup ' . $pickup['reference_number'] . ' verification #' . $verificationId . ': ' . count($items) . ' item rows, ' . $totalPoints . ' points; phone valuation ₱' . number_format($phoneValueTotal, 2));
+        logAdminAction((int) $admin['id'], 'Collected e-waste verified', 'Pickup ' . $pickup['reference_number'] . ' verification #' . $verificationId . ': ' . count($items) . ' declared item rows, ' . $totalPoints . ' eligible points');
         createNotification((int) $pickup['user_id'], 'Collected items verified', $totalPoints . ' points are awaiting pickup completion for verified items from ' . $pickup['reference_number'] . '.', 'info', $pickupId);
         $connection->commit();
         $transactionOpen = false;
-        setFlash('success', 'Received items verified. ' . $totalPoints . ' points will be awarded once an administrator completes this pickup. Phone valuation is separate.');
+        setFlash('success', 'Received items verified. ' . $totalPoints . ' points will be awarded once an administrator completes this pickup.');
         redirect('admin/pickups.php');
     } catch (RuntimeException $exception) {
         if ($transactionOpen) $connection->rollback();
@@ -104,21 +125,21 @@ if ($verification) {
 $pageTitle = 'Verify Received E-Waste | Eco-Loop';
 require __DIR__ . '/../includes/header.php';
 ?>
-<div class="dashboard-shell"><?php require __DIR__ . '/../includes/navigation.php'; ?><main class="main-content">
-    <div class="page-header"><div><span class="eyebrow">Admin · Pickup verification</span><h1>Verify received items</h1><p><?php echo e($pickup['reference_number']); ?> · Status: <?php echo e($pickup['status']); ?></p></div></div>
-    <?php if ($verification): ?><section class="content-card"><h2>Items already verified</h2><p><strong><?php echo (int) $verification['total_points']; ?> points eligible on pickup completion</strong> · Phone valuation ₱<?php echo e(number_format((float) $verification['phone_value_total'], 2)); ?> (separate from points)</p><ul><?php foreach ($verifiedItems as $item): ?><li><?php echo e($item['item_category']); ?> × <?php echo (int) $item['quantity']; ?> · <?php echo (int) $item['points_per_piece']; ?> points each · <?php echo (int) $item['subtotal_points']; ?> points<?php if ($item['item_category'] === 'Phone'): ?> · ₱<?php echo e(number_format((float) $item['monetary_value_per_piece'], 2)); ?> each<?php endif; ?></li><?php endforeach; ?></ul></section>
-    <?php elseif ($pickup['status'] === 'Collected'): ?><section class="content-card"><p>Record only e-waste physically received. Rates are loaded from administrator settings; points are credited when the authorized administrator completes this pickup.</p><div id="item-rate-data" data-rates="<?php echo e(json_encode($rates, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP)); ?>"></div>
-        <form method="post" id="verify-items-form" class="request-grid"><?php echo csrf_field(); ?><input type="hidden" name="pickup_id" value="<?php echo (int) $pickupId; ?>"><div id="verified-item-rows" class="full-span"></div><button type="button" class="btn btn-secondary" id="add-verified-item">Add another item</button><div class="content-card full-span"><p>Points total: <strong id="verified-point-total">0</strong></p><p>Phone valuation total (not points): <strong id="verified-phone-value">₱0.00</strong></p></div><div class="form-actions full-span"><button class="btn btn-primary" type="submit">Verify received items and award points</button></div></form>
+<div class="dashboard-shell"><?php require __DIR__.'/../includes/navigation.php';?><main class="main-content">
+    <?php renderBackButton('admin/pickups.php', 'Back'); ?>
+    <div class="page-header"><div><span class="eyebrow">Admin · Pickup verification</span><h1>Verify received items</h1><p><?php echo e($pickup['reference_number']); ?> · Status: <?php echo e($pickup['status']); ?></p><p><strong>Customer:</strong> <?php echo e($pickup['customer_name'] ?: $pickup['full_name']); ?> · <?php echo e($pickup['contact_number'] ?: $pickup['mobile_number']); ?><br><strong>Address:</strong> <?php echo e($pickup['pickup_address']); ?></p></div></div>
+    <?php if ($verification): ?><section class="content-card"><h2>Items already verified</h2><p><strong><?php echo (int) $verification['total_points']; ?> points eligible on pickup completion</strong></p><ul><?php foreach ($verifiedItems as $item): ?><li><?php echo e($item['item_category']); ?> × <?php echo (int) $item['quantity']; ?> · <?php echo (int) $item['points_per_piece']; ?> points each · <?php echo (int) $item['subtotal_points']; ?> points</li><?php endforeach; ?></ul></section>
+    <?php elseif ($pickup['status'] === 'Collected'): ?><section class="content-card"><p>Record the actual quantity received for each customer-declared item. A quantity of zero means the item was not received. EcoPoints are credited only when an administrator completes this pickup.</p><div id="item-rate-data" data-rates="<?php echo e(json_encode($rates, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP)); ?>"></div>
+        <?php if (!$requestedItems): ?><div class="empty-state"><h2>No declared items found</h2><p>This pickup request does not contain any item categories.</p></div>
+        <?php else: ?><form method="post" id="verify-items-form"><?php echo csrf_field(); ?><input type="hidden" name="pickup_id" value="<?php echo (int) $pickupId; ?>"><div id="verified-item-rows" class="verified-item-table full-span"><?php foreach ($requestedItems as $index => $item): $category = $item['category']; $requestedQuantity = (int) $item['quantity']; $rate = (int) ($rates[$category] ?? 0); ?><div class="verified-item-row"><input type="hidden" name="category[]" value="<?php echo e($category); ?>"><div class="verified-item-field"><span class="verified-item-label">Item</span><strong><?php echo e($category); ?></strong><?php if ($category === 'Other' && !empty($item['notes'])): ?><br><small><?php echo e(implode('; ', $item['notes'])); ?></small><?php endif; ?></div><div class="verified-item-field"><span class="verified-item-label">Requested Quantity</span><strong><?php echo $requestedQuantity; ?></strong></div><div class="verified-item-field"><label for="received-<?php echo $index; ?>">Received Quantity</label><input id="received-<?php echo $index; ?>" type="number" name="quantity[]" min="0" max="<?php echo $requestedQuantity; ?>" value="<?php echo $requestedQuantity; ?>" required></div><div class="verified-item-field"><label for="condition-<?php echo $index; ?>">Condition Note <span class="muted-text">(optional)</span></label><input id="condition-<?php echo $index; ?>" type="text" name="condition_notes[]" maxlength="1000" placeholder="Condition / notes"></div><div class="verified-item-field verified-item-points"><span class="verified-item-label">Points</span><strong class="row-subtotal" data-rate="<?php echo $rate; ?>"><?php echo $requestedQuantity * $rate; ?> points</strong></div></div><?php endforeach; ?></div><div class="content-card full-span"><p>EcoPoints total: <strong id="verified-point-total">0</strong></p></div><div class="form-actions full-span"><button class="btn btn-primary" type="submit">Save Received E-Waste Verification</button></div></form><?php endif; ?>
     </section>
     <?php else: ?><section class="content-card empty-state"><h2>Pickup not ready for item verification</h2><p>Only requests in Collected status can be verified.</p></section><?php endif; ?>
-    <p><a class="btn btn-outline" href="<?php echo e(APP_ROOT . '/admin/pickups.php'); ?>">Back to pickups</a></p>
 </main></div>
 <script>
 document.addEventListener('DOMContentLoaded',function(){
- const rates=JSON.parse(document.getElementById('item-rate-data')?.dataset.rates||'{}'),rows=document.getElementById('verified-item-rows'); if(!rows)return;
- const cats=Object.keys(rates); function recalc(){let pts=0,val=0;rows.querySelectorAll('.verified-item-row').forEach(row=>{const cat=row.querySelector('[name="category[]"]').value,q=Number(row.querySelector('[name="quantity[]"]').value)||0,rate=Number(rates[cat]||0),phone=cat==='Phone'?(Number(row.querySelector('[name="phone_value[]"]').value)||0):0;pts+=q*rate;val+=q*phone;row.querySelector('.row-subtotal').textContent=(q*rate)+' points';});document.getElementById('verified-point-total').textContent=String(pts);document.getElementById('verified-phone-value').textContent='₱'+val.toFixed(2);}
- function addRow(){const row=document.createElement('div');row.className='verified-item-row request-grid';const select=document.createElement('select');select.name='category[]';select.required=true;select.innerHTML='<option value="">Choose received item</option>'+cats.map(c=>'<option>'+c+'</option>').join('');const quantity=document.createElement('input');quantity.type='number';quantity.name='quantity[]';quantity.min='1';quantity.max='10000';quantity.value='1';quantity.required=true;const value=document.createElement('input');value.type='number';value.name='phone_value[]';value.min='100';value.max='300';value.step='0.01';value.placeholder='Phone value ₱100–₱300';const condition=document.createElement('input');condition.name='condition_notes[]';condition.maxLength=1000;condition.placeholder='Condition / notes';const result=document.createElement('strong');result.className='row-subtotal';result.textContent='0 points';select.addEventListener('change',()=>{value.required=select.value==='Phone';value.hidden=select.value!=='Phone';recalc();});quantity.addEventListener('input',recalc);value.addEventListener('input',recalc);row.append(select,quantity,value,condition,result);rows.appendChild(row);value.hidden=true;recalc();}
- document.getElementById('add-verified-item').addEventListener('click',addRow);addRow();
+ const rows=document.getElementById('verified-item-rows'); if(!rows)return;
+ function recalc(){let points=0;rows.querySelectorAll('.verified-item-row').forEach(function(row){const quantity=Math.max(0,Number(row.querySelector('[name="quantity[]"]')?.value)||0);const subtotal=quantity*(Number(row.querySelector('.row-subtotal')?.dataset.rate)||0);const subtotalLabel=row.querySelector('.row-subtotal');if(subtotalLabel)subtotalLabel.textContent=subtotal+' points';points+=subtotal;});const total=document.getElementById('verified-point-total');if(total)total.textContent=String(points);}
+ rows.querySelectorAll('[name="quantity[]"]').forEach(function(input){input.addEventListener('input',recalc);});recalc();
 });
 </script>
 <?php require __DIR__ . '/../includes/footer.php'; ?>
